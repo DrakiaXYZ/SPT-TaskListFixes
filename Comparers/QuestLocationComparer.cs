@@ -1,55 +1,29 @@
-﻿using EFT;
-using EFT.Quests;
 using System.Collections.Generic;
 
 namespace DrakiaXYZ.TaskListFixes.Comparers
 {
-    class QuestLocationComparer : IComparer<Quest>
+    class QuestLocationComparer : IComparer<QuestSortEntry>
     {
-        private string locationId;
-        public QuestLocationComparer(string locationId)
+        public int Compare(QuestSortEntry quest1, QuestSortEntry quest2)
         {
-            this.locationId = locationId;
-        }
+            string locationId1 = quest1.LocationId;
+            string locationId2 = quest2.LocationId;
 
-        public int Compare(Quest quest1, Quest quest2)
-        {
-            if (TaskListFixesPlugin.HandleNullOrEqualQuestCompare(quest1, quest2, out int result))
-            {
-                return result;
-            }
-
-            string locationId1 = quest1.Template.LocationId;
-            string locationId2 = quest2.Template.LocationId;
-
-            // For tasks on the same map, if grouping same map by trader,
-            // sort by trader if trader is different.
-            // Otherwise sort by start time (Original logic), or task name (New logic)
+            // For tasks on the same map, if grouping same map by trader, sort by trader if trader is different
             if (locationId1 == locationId2)
             {
-                string traderId1 = quest1.Template.TraderId;
-                string traderId2 = quest2.Template.TraderId;
-                if (Settings.GroupLocByTrader.Value && traderId1 != traderId2)
+                if (Settings.GroupLocByTrader.Value && quest1.TraderId != quest2.TraderId)
                 {
                     return new QuestTraderComparer().Compare(quest1, quest2);
                 }
 
-                if (Settings.SubSortByName.Value)
-                {
-                    return new QuestNameComparer().Compare(quest1, quest2);
-                }
-
-                return quest1.StartTime.CompareTo(quest2.StartTime);
+                return new QuestSubComparer().Compare(quest1, quest2);
             }
 
             // Sort quests on the same location as the player to the top of the list
-            if (locationId2 == locationId)
+            if (quest1.IsCurrentLocation != quest2.IsCurrentLocation)
             {
-                return 1;
-            }
-            if (locationId1 == locationId)
-            {
-                return -1;
+                return quest1.IsCurrentLocation ? -1 : 1;
             }
 
             // Handle quests that can be done on any map
@@ -62,10 +36,9 @@ namespace DrakiaXYZ.TaskListFixes.Comparers
                 return -1;
             }
 
-            // Finally sort by the actual quest location name
-            string locationName1 = (locationId1 + " Name").Localized();
-            string locationName2 = (locationId2 + " Name").Localized();
-            return string.CompareOrdinal(locationName1, locationName2);
+            // Finally sort by the actual quest location name. Some maps share a name, such as day and night Factory
+            int result = string.CompareOrdinal(quest1.LocationName, quest2.LocationName);
+            return result != 0 ? result : string.CompareOrdinal(locationId1, locationId2);
         }
     }
 }

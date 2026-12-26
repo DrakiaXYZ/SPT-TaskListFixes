@@ -1,90 +1,58 @@
-﻿using BepInEx;
-using Comfort.Common;
+using BepInEx;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using DrakiaXYZ.TaskListFixes.Comparers;
 using DrakiaXYZ.TaskListFixes.VersionChecker;
-using EFT;
-using EFT.Quests;
 using EFT.UI;
+using JsonType;
 using HarmonyLib;
-using SPT.Reflection.Patching;
-using SPT.Reflection.Utils;
-using System;
+using SPTushonka.Reflection.Patching;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
-using TMPro;
 
 namespace DrakiaXYZ.TaskListFixes
 {
-    [BepInPlugin("xyz.drakia.tasklistfixes", "DrakiaXYZ-TaskListFixes", "1.8.0")]
-    [BepInDependency("com.SPT.core", "4.1.0")]
-    public class TaskListFixesPlugin : BaseUnityPlugin
+    [BepInPlugin("xyz.drakia.tasklistfixes", "DrakiaXYZ-TaskListFixes", "1.9.0")]
+    [BepInDependency("com.sptushonka.core", "~5.0.0")]
+    public class TaskListFixesPlugin : BasePlugin
     {
-        // Note: We use a cached quest progress dictionary because fetching quest progress actually
-        //       triggers a calculation any time it's read
-        public static readonly Dictionary<Quest, double> QuestProgressCache = new Dictionary<Quest, double>();
+        internal static ManualLogSource LogSource { get; private set; }
 
-        public void Awake()
+        public override void Load()
         {
-            if (!TarkovVersion.CheckEftVersion(Logger, Info, Config))
+            LogSource = Log;
+
+            if (!TarkovVersion.CheckEftVersion(Log, MetadataHelper.GetMetadata(this), Config))
             {
-                throw new Exception($"Invalid EFT Version");
+                // Don't throw here, BepInEx 6 drops a plugin that throws in Load and the config menu error would never be shown
+                return;
             }
 
             Settings.Init(Config);
 
-            new TasksScreenShowPatch().Enable();
-            new QuestProgressViewPatch().Enable();
-            new QuestsSortPanelSortPatch().Enable();
-            new QuestsSortPanelShowRestoreSortPatch().Enable();
+            new TasksPanelInitPatch().Enable();
             new TasksPanelSortPatch().Enable();
-        }
-
-        public static bool HandleNullOrEqualQuestCompare(Quest quest1, Quest quest2, out int result)
-        {
-            if (quest1 == quest2)
-            {
-                result = 0;
-                return true;
-            }
-
-            if (quest1 == null)
-            {
-                result = -1;
-                return true;
-            }
-
-            if (quest2 == null)
-            {
-                result = 1;
-                return true;
-            }
-
-            result = 0;
-            return false;
         }
     }
 
-    // Allow restoring the sort order to the last used ordering
-    class QuestsSortPanelShowRestoreSortPatch : ModulePatch
+    // Restore the sort order to the last used ordering.
+    // Init resets the sort order every time the tasks screen is opened, and Show then sorts by it.
+    // QuestsSortPanel.Show can't be patched for this, the game inlines it into TasksPanel.Show
+    class TasksPanelInitPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(QuestsSortPanel), nameof(QuestsSortPanel.Show), new[] { typeof(EQuestsSortType), typeof(bool) });
+            return AccessTools.Method(typeof(TasksPanel), nameof(TasksPanel.Init));
         }
 
-        [PatchPrefix]
-        public static void PatchPrefix(ref EQuestsSortType defaultSortingType, ref bool defaultAscending)
+        [PatchPostfix]
+        public static void PatchPostfix(TasksPanel __instance)
         {
-            // If we're not remembering sorting, do nothing
-            if (!Settings.RememberSorting.Value) { return; }
+            // Only restore if we're remembering sorting, and have a stored value
+            if (!Settings.RememberSorting.Value || Settings._LastSortBy.Value < 0) { return; }
 
-            // Only restore these if we have a stored value
-            if (Settings._LastSortBy.Value >= 0)
-            {
-                defaultSortingType = (EQuestsSortType)Settings._LastSortBy.Value;
-                defaultAscending = Settings._LastSortAscend.Value;
-            }
+            __instance._sortType = (EQuestsSortType)Settings._LastSortBy.Value;
+            __instance._sortAscend = Settings._LastSortAscend.Value;
         }
     }
 
@@ -93,148 +61,141 @@ namespace DrakiaXYZ.TaskListFixes
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(TasksPanel), nameof(TasksPanel.Sort));
+            return AccessTools.Method(typeof(TasksPanel), nameof(TasksPanel.Sort), new[] { typeof(EQuestsSortType), typeof(bool) });
         }
 
         [PatchPrefix]
-        public static bool PatchPrefix(TasksPanel __instance, EQuestsSortType sortType, bool sortDirection, 
-            ref EQuestsSortType ____sortType, ref bool ____sortAscend, ViewList<Quest, NotesTask> ____questsViewList,
-            Dictionary<Quest, bool> ____questsAvailability)
+        public static bool PatchPrefix(TasksPanel __instance, EQuestsSortType sortType, bool sortDirection)
         {
+            IComparer<QuestSortEntry> comparer = GetComparer(sortType);
+            if (comparer == null || __instance._questsViewList == null)
+            {
+                return true;
+            }
+
+            // The panel still holds the previous column here, so if it's different we're sorting by a new column
+            if (Settings.NewDefaultOrder.Value && sortType != __instance._sortType)
+            {
+                sortDirection = ApplyDefaultDirection(__instance._questsSortPanel, sortType, sortDirection);
+            }
+
             // If we're remembering sort value, store it now
             if (Settings.RememberSorting.Value)
             {
-
                 Settings._LastSortBy.Value = (int)sortType;
                 Settings._LastSortAscend.Value = sortDirection;
             }
 
-            // Re-implement base sorting behaviour using our own comparers
-            ____sortType = sortType;
-            ____sortAscend = sortDirection;
-            IComparer<Quest> comparer;
-            switch (sortType)
+            __instance._sortType = sortType;
+            __instance._sortAscend = sortDirection;
+
+            var entries = new List<QuestSortEntry>();
+            foreach (var quest in __instance._questsViewList.Keys)
             {
-                case EQuestsSortType.Trader:
-                    comparer = new Comparers.QuestTraderComparer();
-                    break;
-                case EQuestsSortType.Type:
-                    comparer = new Comparers.QuestTypeComparer();
-                    break;
-                case EQuestsSortType.Task:
-                    comparer = new Comparers.QuestNameComparer();
-                    break;
-                case EQuestsSortType.Location:
-                    string locationId = (IsInRaid()) ? Singleton<AbstractGame>.Instance.LocationObjectId : null;
-                    comparer = new Comparers.QuestLocationComparer(locationId);
-                    break;
-                case EQuestsSortType.Status:
-                    comparer = new Comparers.QuestStatusComparer();
-                    break;
-                case EQuestsSortType.Progress:
-                    comparer = new Comparers.QuestProgressComparer();
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException();
+                // Only the location column puts the current map first
+                bool isCurrentLocation = sortType == EQuestsSortType.Location
+                    && IsCurrentLocation(__instance, quest.Template.LocationId);
+                entries.Add(new QuestSortEntry(quest, isCurrentLocation));
             }
-            List<Quest> list = ____questsViewList.Keys;
-            list.Sort(comparer);
-            if (____sortAscend)
+            entries.Sort(comparer);
+
+            // Let the game apply our order, so it still handles pinned and unavailable tasks, and the pinned task separator
+            var order = new Il2CppSystem.Collections.Generic.Dictionary<string, int>();
+            for (int i = 0; i < entries.Count; i++)
             {
-                list.Reverse();
+                order[entries[i].Id] = i;
             }
-            list = list.OrderByDescending(quest => __instance.CG_Sort(quest)).ThenBy(quest => !____questsAvailability[quest]).ToList<Quest>();
-            ____questsViewList.UpdateOrder(list);
-            __instance.ValidateFavoriteQuestSeparator();
+            __instance.Sort(new QuestSpecificOrderComparer(order), sortDirection);
 
             return false;
         }
 
-        private static bool IsInRaid()
+        // Variants of a map, such as Ground Zero for high level players, count as the same map
+        private static bool IsCurrentLocation(TasksPanel panel, string locationId)
         {
-            return Singleton<AbstractGame>.Instantiated && Singleton<AbstractGame>.Instance.InRaid;
-        }
-    }
-
-    // Patch used for clearing our cached quest progress data
-    class TasksScreenShowPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(TasksScreen), "Show");
-        }
-
-        [PatchPrefix]
-        public static void PatchPrefix()
-        {
-            TaskListFixesPlugin.QuestProgressCache.Clear();
-        }
-    }
-
-    // Patch used to cache quest progress any time a QuestProgressView is shown
-    class QuestProgressViewPatch : ModulePatch
-    {
-        protected override MethodBase GetTargetMethod()
-        {
-            return AccessTools.Method(typeof(QuestProgressView), "Show");
-        }
-
-        [PatchPostfix]
-        public static void PatchPostfix(Quest quest, TextMeshProUGUI ____percentages)
-        {
-            // Luckily we can just go based on the text in the _percentages textmesh, because it's the progress as a percentage
-            if (Double.TryParse(____percentages.text, out double progress))
+            // The current location is only set in raid
+            string currentLocationId = panel._currentLocationId;
+            if (string.IsNullOrEmpty(currentLocationId))
             {
-                TaskListFixesPlugin.QuestProgressCache[quest] = progress;
-            }
-        }
-    }
-
-    // Patch used to change the default ordering when sorting by a new column
-    class QuestsSortPanelSortPatch : ModulePatch
-    {
-        private static FieldInfo _sortDescendField;
-        private static FieldInfo _sortButtonField;
-        protected override MethodBase GetTargetMethod()
-        {
-            Type targetType = typeof(QuestsSortPanel).BaseType;
-            _sortDescendField = AccessTools.Field(targetType, "_ascending");
-            _sortButtonField = AccessTools.Field(targetType, "_currentSortButton");
-
-            return AccessTools.Method(targetType, "OnButtonClick");
-        }
-
-        [PatchPrefix]
-        public static void PatchPrefix(QuestsSortPanel __instance, EQuestsSortType sortType, FilterButton button)
-        {
-            // If we're restoring the sort order, and we're sorting by the same column as our stored one, don't change the default sort order here
-            if (Settings.RememberSorting.Value && Settings._LastSortBy.Value == (int)sortType)
-            {
-                return;
+                return false;
             }
 
-            FilterButton activeFilterButton = _sortButtonField.GetValue(__instance) as FilterButton;
-
-            // If the button is different than the stored filterButton_0, it means we're sorting by a new column.
-            if (Settings.NewDefaultOrder.Value && button != activeFilterButton)
+            if (locationId == currentLocationId)
             {
-                switch (sortType)
+                return true;
+            }
+
+            // Not every task has a real map, such as "any"
+            var locations = panel._locations;
+            return locations.TryGetValue(locationId, out LocationSettings.Location location)
+                && locations.TryGetValue(currentLocationId, out LocationSettings.Location currentLocation)
+                && location.AreInSameLevelVariantGroup(currentLocation, panel._session.LocationSettings);
+        }
+
+        private static IComparer<QuestSortEntry> GetComparer(EQuestsSortType sortType)
+        {
+            switch (sortType)
+            {
+                case EQuestsSortType.Trader:
+                    return new Comparers.QuestTraderComparer();
+                case EQuestsSortType.Type:
+                    return new Comparers.QuestTypeComparer();
+                case EQuestsSortType.Task:
+                    return new Comparers.QuestNameComparer();
+                case EQuestsSortType.Location:
+                    return new Comparers.QuestLocationComparer();
+                case EQuestsSortType.Status:
+                    return new Comparers.QuestStatusComparer();
+                case EQuestsSortType.Progress:
+                    return new Comparers.QuestProgressComparer();
+                case EQuestsSortType.TierAccessory:
+                    return new QuestTierComparer();
+                default:
+                    // Leave any column we don't know about to the game
+                    return null;
+            }
+        }
+
+        // The game keeps the direction of the previous column, change it to one that makes sense for the new column.
+        // This is done here because BaseSortPanel.OnButtonClick is generic, and shares its code with other sort panels
+        private static bool ApplyDefaultDirection(QuestsSortPanel sortPanel, EQuestsSortType sortType, bool sortDirection)
+        {
+            bool newDirection;
+            switch (sortType)
+            {
+                // Sort these default ascending
+                case EQuestsSortType.Task:
+                case EQuestsSortType.Trader:
+                case EQuestsSortType.Location:
+                case EQuestsSortType.TierAccessory:
+                    newDirection = false;
+                    break;
+
+                // Sort these default descending
+                case EQuestsSortType.Progress:
+                case EQuestsSortType.Status:
+                    newDirection = true;
+                    break;
+
+                default:
+                    return sortDirection;
+            }
+
+            // The button has already been drawn for the old direction
+            if (newDirection != sortDirection)
+            {
+                sortPanel._ascending = newDirection;
+                if (newDirection)
                 {
-                    // Sort these default ascending
-                    case EQuestsSortType.Task:
-                    case EQuestsSortType.Trader:
-                    case EQuestsSortType.Location:
-                        _sortDescendField.SetValue(__instance, false);
-                        break;
-
-                    // Sort these default descending
-                    case EQuestsSortType.Progress:
-                    case EQuestsSortType.Status:
-                        _sortDescendField.SetValue(__instance, true);
-                        break;
+                    sortPanel._currentSortButton.ApplyDescend();
+                }
+                else
+                {
+                    sortPanel._currentSortButton.ApplyAscend();
                 }
             }
+
+            return newDirection;
         }
     }
-
 }

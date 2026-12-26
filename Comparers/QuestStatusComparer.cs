@@ -1,56 +1,35 @@
-﻿using EFT.Quests;
+using EFT.Quests;
 using System.Collections.Generic;
 
 namespace DrakiaXYZ.TaskListFixes.Comparers
 {
-    class QuestStatusComparer : IComparer<Quest>
+    class QuestStatusComparer : IComparer<QuestSortEntry>
     {
-        public int Compare(Quest quest1, Quest quest2)
+        public int Compare(QuestSortEntry quest1, QuestSortEntry quest2)
         {
-            if (TaskListFixesPlugin.HandleNullOrEqualQuestCompare(quest1, quest2, out int result))
+            int rank1 = GetRank(quest1.Status);
+            int rank2 = GetRank(quest2.Status);
+            if (rank1 != rank2)
             {
-                return result;
+                return rank1.CompareTo(rank2);
             }
 
-            // If the quest status is the same, sort by either the name or the start time
-            EQuestStatus questStatus1 = quest1.QuestStatus;
-            EQuestStatus questStatus2 = quest2.QuestStatus;
-            if (questStatus1 == questStatus2)
+            // We do this opposite of other sorting, because status defaults to descending
+            return new QuestSubComparer().Compare(quest2, quest1);
+        }
+
+        // Same order as the original logic, failed tasks, then active tasks, then tasks that can be handed in
+        private static int GetRank(EQuestStatus status)
+        {
+            switch (status)
             {
-                if (Settings.SubSortByName.Value)
-                {
-                    // We do this opposite of other sorting, because status defaults to descending
-                    return new QuestNameComparer().Compare(quest2, quest1);
-                }
-
-                // We do this opposite of other sorting, because status defaults to descending
-                return quest2.StartTime.CompareTo(quest1.StartTime);
+                case EQuestStatus.MarkedAsFailed:
+                    return 0;
+                case EQuestStatus.AvailableForFinish:
+                    return 2;
+                default:
+                    return 1;
             }
-
-            // This is the original logic, but with sorting by name for "matched" things added
-            if (questStatus2 != EQuestStatus.MarkedAsFailed)
-            {
-                if (questStatus1 != EQuestStatus.AvailableForFinish)
-                {
-                    if (questStatus2 != EQuestStatus.AvailableForFinish)
-                    {
-                        if (questStatus1 != EQuestStatus.MarkedAsFailed)
-                        {
-                            if (Settings.SubSortByName.Value)
-                            {
-                                // We do this opposite of other sorting, because status defaults to descending
-                                return new QuestNameComparer().Compare(quest2, quest1);
-                            }
-
-                            // We do this opposite of other sorting, because status defaults to descending
-                            return quest2.StartTime.CompareTo(quest1.StartTime);
-                        }
-                    }
-                    return -1;
-                }
-            }
-
-            return 1;
         }
     }
 }

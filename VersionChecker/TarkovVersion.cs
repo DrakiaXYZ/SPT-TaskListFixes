@@ -8,12 +8,12 @@ using System.Linq;
 using System.Reflection;
 using UnityEngine;
 
-[assembly: TarkovVersion(40743)]
+[assembly: TarkovVersion(48982)]
 
 namespace DrakiaXYZ.TaskListFixes.VersionChecker
 {
     [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = false)]
-    public class TarkovVersion : Attribute
+    internal class TarkovVersion : Attribute
     {
         private int version;
         public TarkovVersion() : this(0) { }
@@ -22,10 +22,8 @@ namespace DrakiaXYZ.TaskListFixes.VersionChecker
             this.version = version;
         }
 
-        public static int BuildVersion
-        {
-            get
-            {
+        public static int BuildVersion { 
+            get {
                 return Assembly.GetExecutingAssembly()
                     .GetCustomAttributes(typeof(TarkovVersion), false)
                     ?.Cast<TarkovVersion>()?.FirstOrDefault()?.version ?? 0;
@@ -39,16 +37,16 @@ namespace DrakiaXYZ.TaskListFixes.VersionChecker
         /// Optionally add a fake setting to the F12 menu if Config is passed in
         /// </summary>
         /// <param name="Logger">The ManualLogSource to output an error to</param>
-        /// <param name="Info">The PluginInfo object for the plugin, used to get the plugin name and version</param>
+        /// <param name="Metadata">The BepInPlugin metadata for the plugin (MetadataHelper.GetMetadata(this)), used to get the plugin name and version</param>
         /// <param name="Config">A BepinEx ConfigFile object, if provided, a custom message will be added to the F12 menu</param>
         /// <returns></returns>
-        public static bool CheckEftVersion(ManualLogSource Logger, PluginInfo Info, ConfigFile Config = null)
+        public static bool CheckEftVersion(ManualLogSource Logger, BepInPlugin Metadata, ConfigFile Config = null)
         {
             int currentVersion = FileVersionInfo.GetVersionInfo(BepInEx.Paths.ExecutablePath).FilePrivatePart;
             int buildVersion = BuildVersion;
             if (currentVersion != buildVersion)
             {
-                string errorMessage = $"ERROR: This version of {Info.Metadata.Name} v{Info.Metadata.Version} was built for Tarkov {buildVersion}, but you are running {currentVersion}. Please download the correct plugin version.";
+                string errorMessage = $"ERROR: This version of {Metadata.Name} v{Metadata.Version} was built for Tarkov {buildVersion}, but you are running {currentVersion}. Please download the correct plugin version.";
                 Logger.LogError(errorMessage);
 
                 if (Config != null)
@@ -56,8 +54,7 @@ namespace DrakiaXYZ.TaskListFixes.VersionChecker
                     // This results in a bogus config entry in the BepInEx config file for the plugin, but it shouldn't hurt anything
                     // We leave the "section" parameter empty so there's no section header drawn
                     Config.Bind("", "TarkovVersion", "", new ConfigDescription(
-                        errorMessage, null, new ConfigurationManagerAttributes
-                        {
+                        errorMessage, null, new ConfigurationManagerAttributes { 
                             CustomDrawer = ErrorLabelDrawer,
                             ReadOnly = true,
                             HideDefaultButton = true,
@@ -94,7 +91,7 @@ namespace DrakiaXYZ.TaskListFixes.VersionChecker
             GUILayout.EndVertical();
         }
 
-#pragma warning disable 0169, 0414, 0649
+        #pragma warning disable 0169, 0414, 0649
         internal sealed class ConfigurationManagerAttributes
         {
             public bool? ShowRangeAsPercent;
